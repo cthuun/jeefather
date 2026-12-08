@@ -7,6 +7,13 @@ Deux scripts équivalents selon ta machine de départ :
 | `deploy.ps1` | Depuis ta machine Windows (PowerShell 5.1+) avec le client OpenSSH |
 | `deploy.sh` | Depuis WSL, Linux ou macOS |
 
+Chaîne complète recommandée (tests unitaires → déploiement → validation sur la box,
+avec rollback automatique si la validation échoue) :
+
+| Script | Quand l'utiliser |
+|---|---|
+| `deploy_and_validate.sh` | À chaque évolution, depuis WSL/Linux/macOS/Git Bash : `./deploy/deploy_and_validate.sh` |
+
 ## Prérequis
 
 - **Hôte de la box** : renseigne `JEEDOM_HOST=<IP_BOX>` dans un fichier `.env` à la racine

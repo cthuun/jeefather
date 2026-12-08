@@ -55,6 +55,20 @@ Le tableau est **filtrable** (recherche texte sur le nom du brassin + filtre par
 compteur « n / total ») et **triable** : clic sur un en-tête de colonne pour trier croissant /
 décroissant (valeurs numériques triées numériquement, dates au format ISO, vides en dernier).
 
+**Afficher/masquer des états de brassin** : dans la configuration du plugin (section
+« Panel Brassins »), cochez les états à **masquer** (planifié, brassage, fermentation,
+conditionnement, service, terminé). Les brassins correspondants disparaissent du panel
+(desktop et mobile) ; le compteur du titre affiche alors « affichés / total ». Par défaut,
+aucun état n'est masqué.
+
+**Historique de chaque valeur du panel** : un **équipement est créé automatiquement** pour
+chaque brew session du cloud (désactivable dans la configuration, section « Panel Brassins »).
+Chaque colonne du panel — n° de brassin, nom, statut, température actuelle, OG, FG cible,
+nombre d'étapes, début de fermentation, fin estimée, conditionnement — est une **commande
+historisée** de cet équipement : les courbes sont consultables dans *Analyse → Historique*
+(et via le bouton historique de la commande). Pour les devices, température, gravité,
+batterie et état en ligne sont historisés de la même manière.
+
 - **Desktop** : menu latéral *Plugins → Jeefather*, ou directement
   `index.php?v=d&m=jeefather&p=panel` (le panel est `desktop/php/panel.php`, déclaré via
   `"display": "panel"` dans `info.json`).

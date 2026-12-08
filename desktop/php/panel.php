@@ -81,6 +81,18 @@ if (count($rows) === 0) {
 	}
 }
 
+/* indicateur global : nombre de fermentations en cours (calcule AVANT le filtre de statuts,
+ * pour rester visible meme si le statut 'fermenting' est masque dans le panel) */
+$fermentingCount = 0;
+foreach ($rows as $r) {
+	if (jeefatherParser::sessionIsFermenting(['status' => $r['status'], 'fermentationEndDate' => $r['end']])) $fermentingCount++;
+}
+
+/* option du plugin : masquer certains etats de brassin dans le panel */
+$visibleStatuses = jeefather::visiblePanelStatuses();
+$totalRows = count($rows);
+$rows = jeefatherParser::filterSessionsByVisibleStatus($rows, $visibleStatuses);
+
 /* tri par defaut : sessions actives d'abord, puis id decroissant */
 usort($rows, function ($a, $b) use ($activeStatus) {
 	$aa = in_array((string) $a['status'], $activeStatus, true) ? 1 : 0;
@@ -90,8 +102,13 @@ usort($rows, function ($a, $b) use ($activeStatus) {
 });
 ?>
 <div class="panel panel-primary jeefather-panel">
-	<div class="panel-heading"><i class="fas fa-beer"></i> {{Brassins (brew sessions Grainfather)}} — <?php echo count($rows); ?></div>
+	<div class="panel-heading"><i class="fas fa-beer"></i> {{Brassins (brew sessions Grainfather)}} — <?php echo count($rows) . ($totalRows > count($rows) ? ' / ' . $totalRows : ''); ?></div>
 	<div class="panel-body table-responsive">
+		<?php if ($fermentingCount > 0): ?>
+			<div class="alert alert-success" style="margin:10px;"><i class="fas fa-flask"></i> <strong>{{Fermentation en cours}}</strong> — <?php echo $fermentingCount . ($fermentingCount > 1 ? ' {{brassins en fermentation}}' : ' {{brassin en fermentation}}'); ?></div>
+		<?php else: ?>
+			<div class="alert alert-info" style="margin:10px;"><i class="fas fa-flask"></i> {{Aucune fermentation en cours}}</div>
+		<?php endif; ?>
 		<?php if (count($rows) === 0): ?>
 			<div class="alert alert-info" style="margin:10px;">{{Aucune brew session dans le cloud Grainfather (vérifier le login dans la configuration du plugin).}}</div>
 		<?php else: ?>
@@ -99,7 +116,7 @@ usort($rows, function ($a, $b) use ($activeStatus) {
 			<input type="text" id="jf-filter-q" class="form-control input-sm" placeholder="{{Rechercher un brassin...}}">
 			<select id="jf-filter-status" class="form-control input-sm">
 				<option value="">{{Tous les statuts}}</option>
-				<?php foreach ($statusMap as $key => $pair): ?>
+				<?php foreach ($statusMap as $key => $pair): if (!in_array($key, $visibleStatuses, true)) continue; ?>
 					<option value="<?php echo $key; ?>"><?php echo $h($pair[0]); ?></option>
 				<?php endforeach; ?>
 			</select>

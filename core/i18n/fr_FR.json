@@ -26,6 +26,20 @@
 		"Logical ID": "Logical ID",
 		"Options": "Options"
 	},
+	"plugins/jeefather/plugin_info/configuration.php": {
+		"Panel « Brassins »": "Panel « Brassins »",
+		"États de brassin masqués dans le panel": "États de brassin masqués dans le panel",
+		"Les brassins dont l'état est coché ici n'apparaissent plus dans le panel (desktop et mobile). Par défaut, aucun état n'est masqué.": "Les brassins dont l'état est coché ici n'apparaissent plus dans le panel (desktop et mobile). Par défaut, aucun état n'est masqué.",
+		"Planifié": "Planifié",
+		"Brassage": "Brassage",
+		"Fermentation": "Fermentation",
+		"Conditionnement": "Conditionnement",
+		"Service": "Service",
+		"Terminé": "Terminé",
+		"Équipements des brassins": "Équipements des brassins",
+		"Par défaut, un équipement est créé automatiquement pour chaque brew session du cloud : ses commandes historisées enregistrent chaque valeur du panel (courbes dans Analyse → Historique). Cochez pour désactiver cette création automatique.": "Par défaut, un équipement est créé automatiquement pour chaque brew session du cloud : ses commandes historisées enregistrent chaque valeur du panel (courbes dans Analyse → Historique). Cochez pour désactiver cette création automatique.",
+		"Ne pas créer automatiquement un équipement par brew session": "Ne pas créer automatiquement un équipement par brew session"
+	},
 	"plugins/jeefather/core/class/jeefather.class.php": {
 		"Température": "Température",
 		"Gravité (SG)": "Gravité (SG)",

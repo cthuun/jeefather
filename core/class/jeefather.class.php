@@ -74,6 +74,8 @@ class jeefather extends eqLogic
 		$curlErr = curl_error($ch);
 		curl_close($ch);
 
+		log::add('jeefather', 'debug', 'API ' . strtoupper($method) . ' ' . $path . ' -> HTTP ' . $httpCode . ($curlErr !== '' ? ' (' . $curlErr . ')' : ''));
+
 		if ($response === false) {
 			log::add('jeefather', 'error', 'Erreur curl sur ' . $path . ' : ' . $curlErr);
 			return ['error' => $curlErr, 'http' => 0];
@@ -180,11 +182,15 @@ class jeefather extends eqLogic
 	public static function getDevices(): array
 	{
 		$data = self::apiCall('/equipment/fermentation-devices');
-		if (isset($data['error'])) return [];
+		if (isset($data['error'])) {
+			log::add('jeefather', 'warning', 'getDevices erreur API : ' . $data['error'] . ' (HTTP ' . ($data['http'] ?? '?') . ')');
+			return [];
+		}
 		$out = [];
 		foreach (jeefatherParser::extractDevices($data) as $d) {
 			$out[] = jeefatherParser::extractDevice($d);
 		}
+		log::add('jeefather', 'debug', 'getDevices : ' . count($out) . ' device(s) recu(s) du cloud');
 		return $out;
 	}
 
@@ -194,15 +200,43 @@ class jeefather extends eqLogic
 		$sessions = [];
 		$path = '/2/brew-sessions';
 		$guard = 0;
+		$pages = 0;
 		while ($path !== null && $guard++ < 20) {
 			$data = self::apiCall($path);
-			if (isset($data['error'])) break;
+			if (isset($data['error'])) {
+				log::add('jeefather', 'warning', 'getBrewSessions erreur API sur ' . $path . ' : ' . $data['error'] . ' (HTTP ' . ($data['http'] ?? '?') . ')');
+				break;
+			}
+			$pages++;
 			foreach (jeefatherParser::extractSessions($data) as $s) {
 				$sessions[] = jeefatherParser::extractSession($s);
 			}
 			$path = jeefatherParser::nextPagePath($data['next_page_url'] ?? $data['nextPageUrl'] ?? null);
 		}
+		log::add('jeefather', 'debug', 'getBrewSessions : ' . count($sessions) . ' session(s) sur ' . $pages . ' page(s)');
 		return $sessions;
+	}
+
+	/* ---------------------------------------------------------------------
+	 * Option "panel" : etats de brassin masques (config jeefather::panelHide_<statut> = '1')
+	 * ------------------------------------------------------------------- */
+
+	/** Statuts de brassin masqués dans le panel (checkboxes de la configuration du plugin). */
+	public static function hiddenPanelStatuses(): array
+	{
+		$hidden = [];
+		foreach (jeefatherParser::PANEL_STATUSES as $st) {
+			if ((string) config::byKey('jeefather::panelHide_' . $st, 'jeefather', '0') === '1') {
+				$hidden[] = $st;
+			}
+		}
+		return $hidden;
+	}
+
+	/** Statuts de brassin visibles dans le panel (tous par defaut). */
+	public static function visiblePanelStatuses(): array
+	{
+		return jeefatherParser::visiblePanelStatuses(self::hiddenPanelStatuses());
 	}
 
 	/* ---------------------------------------------------------------------
@@ -220,9 +254,14 @@ class jeefather extends eqLogic
 		self::syncCronSchedule($interval);
 
 		$last = (int) config::byKey('jeefather::lastPull', 'jeefather', 0);
-		if ($last > 0 && (time() - $last) < ($interval * 60)) return;
+		if ($last > 0 && (time() - $last) < ($interval * 60)) {
+			log::add('jeefather', 'debug', 'pullCron ignore : dernier pull il y a ' . (time() - $last) . 's (intervalle ' . $interval . ' min)');
+			return;
+		}
+		log::add('jeefather', 'info', 'pullCron demarre (dernier pull : ' . ($last > 0 ? date('Y-m-d H:i:s', $last) : 'jamais') . ', intervalle ' . $interval . ' min)');
 		config::save('jeefather::lastPull', time(), 'jeefather');
 		self::pullAll();
+		log::add('jeefather', 'info', 'pullCron termine');
 	}
 
 	/** Cree ou met a jour le cron jeefather::pullCron avec un schedule aligne sur l'intervalle (minutes). */
@@ -244,14 +283,143 @@ class jeefather extends eqLogic
 		}
 	}
 
+	/** Cache transient des sessions cloud pendant syncSessionEquipments (evite un appel API par save() via preSave). */
+	private static ?array $syncSessionsCache = null;
+
 	public static function pullAll(): void
 	{
-		foreach (self::byType('jeefather') as $eq) {
+		// creation automatique d'un equipement par brew session : chaque valeur du panel
+		// a alors une commande historisee (courbes dans Analyse -> Historique)
+		$sessions = null;
+		if ((string) config::byKey('jeefather::noAutoCreateSessions', 'jeefather', '0') !== '1') {
+			$sessions = self::getBrewSessions();
+			$created = self::syncSessionEquipments($sessions);
+			if ($created > 0) {
+				log::add('jeefather', 'info', 'pullAll : ' . $created . ' equipement(s) session cree(s) automatiquement');
+			}
+		}
+
+		$eqs = self::byType('jeefather');
+		$enabled = 0;
+		foreach ($eqs as $eq) {
 			if (!$eq->getIsEnable()) continue;
+			if ($eq->getConfiguration('type', 'device') === 'global') continue; // mis a jour par syncGlobalEquipment
+			$enabled++;
+			log::add('jeefather', 'debug', 'pullAll : pull de ' . $eq->getName() . ' (id=' . $eq->getId() . ')');
 			try {
 				$eq->pull();
 			} catch (Throwable $e) {
 				log::add('jeefather', 'error', 'Pull ' . $eq->getName() . ' : ' . $e->getMessage());
+			}
+		}
+
+		// numero de brassin (colonne # du panel), historise sur chaque equipement session
+		if ($sessions === null) $sessions = self::getBrewSessions();
+		self::updateBrewNumbers(jeefatherParser::assignBrewNumbers($sessions));
+		// indicateur global : au moins une fermentation en cours, et combien
+		self::syncGlobalEquipment($sessions);
+
+		log::add('jeefather', 'info', 'pullAll : ' . count($eqs) . ' equipement(s) au total, ' . $enabled . ' actif(s) mis a jour');
+	}
+
+	/** Cree un equipement (type session) pour chaque brew session du cloud qui n'en a pas encore. */
+	public static function syncSessionEquipments(array $sessions): int
+	{
+		$existing = [];
+		foreach (self::byType('jeefather') as $eq) {
+			if ($eq->getConfiguration('type', 'device') === 'session') {
+				$existing[(string) $eq->getConfiguration('sessionId')] = true;
+			}
+		}
+		self::$syncSessionsCache = $sessions;
+		$created = 0;
+		try {
+			foreach ($sessions as $s) {
+				$sid = (string) $s['id'];
+				if ($sid === '' || isset($existing[$sid])) continue;
+				$eq = new jeefather();
+				$eq->setEqType_name('jeefather');
+				$eq->setLogicalId('session_' . $sid);
+				$eq->setConfiguration('type', 'session');
+				$eq->setConfiguration('sessionId', $sid);
+				$eq->setName(($s['name'] !== '' ? $s['name'] : 'Batch') . ' (#' . $sid . ')');
+				$eq->setIsEnable(1);
+				$eq->setIsVisible(1);
+				$eq->save();
+				$existing[$sid] = true;
+				$created++;
+			}
+		} finally {
+			self::$syncSessionsCache = null;
+		}
+		return $created;
+	}
+
+	/** Met a jour la commande historisee 'brewNumber' (colonne # du panel) de chaque equipement session actif. */
+	private static function updateBrewNumbers(array $numberedSessions): void
+	{
+		$bySession = [];
+		foreach (self::byType('jeefather') as $eq) {
+			if ($eq->getConfiguration('type', 'device') === 'session') {
+				$bySession[(string) $eq->getConfiguration('sessionId')] = $eq;
+			}
+		}
+		foreach ($numberedSessions as $s) {
+			$sid = (string) $s['id'];
+			if (isset($bySession[$sid]) && $bySession[$sid]->getIsEnable() && isset($s['brewNumber'])) {
+				$bySession[$sid]->checkAndUpdateCmd('brewNumber', $s['brewNumber']);
+			}
+		}
+	}
+
+	/**
+	 * Equipement global unique (type 'global', logicalId 'global') : expose en un seul
+	 * endroit si au moins une fermentation est en cours (anyFermenting, binaire) et
+	 * combien (fermentingCount). Cree automatiquement au premier pull.
+	 */
+	public static function syncGlobalEquipment(array $sessions): void
+	{
+		$eq = null;
+		foreach (self::byType('jeefather') as $e) {
+			if ($e->getConfiguration('type', 'device') === 'global') { $eq = $e; break; }
+		}
+		if (!is_object($eq)) {
+			$eq = new jeefather();
+			$eq->setEqType_name('jeefather');
+			$eq->setLogicalId('global');
+			$eq->setConfiguration('type', 'global');
+			$eq->setName('Fermentations en cours');
+			$eq->setIsEnable(1);
+			$eq->setIsVisible(1);
+			$eq->save();
+			log::add('jeefather', 'info', 'pullAll : equipement global "Fermentations en cours" cree (id=' . $eq->getId() . ')');
+		}
+		if (!$eq->getIsEnable()) return;
+		$count = jeefatherParser::countFermenting($sessions);
+		$eq->updateCmd('fermentingCount', $count);
+		$eq->updateCmd('anyFermenting', $count > 0 ? 1 : 0, $count . ' session(s) en fermentation');
+	}
+
+	/**
+	 * Migration : s'assure que chaque commande historisee (colonnes du panel) existe et
+	 * est marquee historisee. Repare au premier pull les equipements crees avant cette
+	 * option (ex. brewNumber manquant, statut non historise).
+	 */
+	private function ensureHistorized(): void
+	{
+		$type = $this->getConfiguration('type', 'device');
+		$hist = jeefatherParser::historizedCmds($type);
+		foreach ($hist as $lid) {
+			if (!is_object($this->getCmd(null, $lid))) {
+				$this->createCmds(); // recree les commandes manquantes
+				break;
+			}
+		}
+		foreach ($this->getCmd() as $cmd) {
+			if (in_array($cmd->getLogicalId(), $hist, true) && !$cmd->getIsHistorized()) {
+				$cmd->setIsHistorized(1);
+				$cmd->save();
+				log::add('jeefather', 'info', $this->getName() . ' : commande [' . $cmd->getLogicalId() . '] passee en historisee');
 			}
 		}
 	}
@@ -261,39 +429,71 @@ class jeefather extends eqLogic
 	 */
 	public function pull(): void
 	{
+		$this->ensureHistorized();
 		$type = $this->getConfiguration('type', 'device');
 		if ($type === 'device') {
 			$this->pullDevice();
+		} elseif ($type === 'global') {
+			$this->pullGlobal();
 		} else {
 			$this->pullSession();
+		}
+	}
+
+	/**
+	 * Met a jour une commande en loggant l'ancienne -> nouvelle valeur
+	 * (info si changement, debug sinon) pour suivre les mises a jour du plugin.
+	 */
+	private function updateCmd(string $logicalId, $value, string $detail = ''): void
+	{
+		$cmd = $this->getCmd(null, $logicalId);
+		$old = is_object($cmd) ? $cmd->execCmd() : null;
+		$this->checkAndUpdateCmd($logicalId, $value);
+		$suffix = $detail !== '' ? ' (' . $detail . ')' : '';
+		if ((string) $old !== (string) $value) {
+			log::add('jeefather', 'info', $this->getName() . ' [' . $logicalId . '] ' . var_export($old, true) . ' -> ' . var_export($value, true) . $suffix);
+		} else {
+			log::add('jeefather', 'debug', $this->getName() . ' [' . $logicalId . '] inchange ' . var_export($value, true) . $suffix);
 		}
 	}
 
 	private function pullDevice(): void
 	{
 		$deviceId = $this->getConfiguration('deviceId');
-		if (!$deviceId) return;
-		foreach (jeefather::getDevices() as $d) {
+		if (!$deviceId) {
+			log::add('jeefather', 'warning', $this->getName() . ' : pullDevice sans deviceId configure');
+			return;
+		}
+		log::add('jeefather', 'info', $this->getName() . ' : pull device ' . $deviceId);
+		$devices = jeefather::getDevices();
+		foreach ($devices as $d) {
 			if ((string) $d['id'] !== (string) $deviceId) continue;
-			if ($d['temperature'] !== null) $this->checkAndUpdateCmd('temperature', $d['temperature']);
-			if ($d['gravity'] !== null)     $this->checkAndUpdateCmd('gravity', $d['gravity']);
-			if ($d['battery'] !== null)     $this->checkAndUpdateCmd('battery', $d['battery']);
-			if ($d['lastUpdate'] !== null)  $this->checkAndUpdateCmd('lastUpdate', $d['lastUpdate']);
-			if ($d['sessionId'] !== null)   $this->checkAndUpdateCmd('linkedSession', $d['sessionId']);
-			if ($d['firmware'] !== null)    $this->checkAndUpdateCmd('firmware', $d['firmware']);
-			$this->checkAndUpdateCmd('online', $d['online'] ? 1 : 0);
+			log::add('jeefather', 'debug', $this->getName() . ' : device ' . $deviceId . ' recu du cloud : ' . json_encode($d, JSON_UNESCAPED_UNICODE));
+			if ($d['temperature'] !== null) $this->updateCmd('temperature', $d['temperature']);
+			if ($d['gravity'] !== null)     $this->updateCmd('gravity', $d['gravity']);
+			if ($d['battery'] !== null)     $this->updateCmd('battery', $d['battery']);
+			if ($d['lastUpdate'] !== null)  $this->updateCmd('lastUpdate', $d['lastUpdate']);
+			if ($d['sessionId'] !== null)   $this->updateCmd('linkedSession', $d['sessionId']);
+			if ($d['firmware'] !== null)    $this->updateCmd('firmware', $d['firmware']);
+			$this->updateCmd('online', $d['online'] ? 1 : 0, 'last_heard=' . var_export($d['lastHeard'], true) . ', is_controller_linked=' . var_export($d['controllerLinked'], true));
 			$this->refreshWidget();
 			return;
 		}
-		$this->checkAndUpdateCmd('online', 0);
-		log::add('jeefather', 'debug', 'Device ' . $deviceId . ' non trouve dans la liste cloud');
+		$ids = implode(',', array_map(function ($d) { return (string) $d['id']; }, $devices));
+		$this->updateCmd('online', 0, 'device absent de la liste cloud (ids vus : ' . ($ids !== '' ? $ids : 'aucun') . ')');
+		log::add('jeefather', 'warning', $this->getName() . ' : device ' . $deviceId . ' non trouve dans la liste cloud (ids vus : ' . ($ids !== '' ? $ids : 'aucun') . ')');
 	}
 
 	private function pullSession(): void
 	{
 		$sessionId = $this->getConfiguration('sessionId');
-		if (!$sessionId) return;
-		foreach (jeefather::getBrewSessions() as $s) {
+		if (!$sessionId) {
+			log::add('jeefather', 'warning', $this->getName() . ' : pullSession sans sessionId configure');
+			return;
+		}
+		log::add('jeefather', 'info', $this->getName() . ' : pull session ' . $sessionId);
+		$sessions = jeefather::getBrewSessions();
+		foreach ($sessions as $s) {
 			if ((string) $s['id'] !== (string) $sessionId) continue;
 			$map = [
 				'status', 'name' => 'sessionName', 'style', 'originalGravity', 'targetGravity',
@@ -303,18 +503,27 @@ class jeefather extends eqLogic
 				// entree simple: key=int, value=logicalId ; paire: key=champ API, value=logicalId
 				$field = is_int($key) ? $cmdId : $key;
 				if (isset($s[$field]) && $s[$field] !== null && $s[$field] !== '') {
-					$this->checkAndUpdateCmd($cmdId, $s[$field]);
+					$this->updateCmd($cmdId, $s[$field]);
 				}
 			}
+			// binaire : 1 si statut 'fermenting' ET fin estimee (fermentationEndDate) non atteinte
+			$this->updateCmd('fermenting', jeefatherParser::sessionIsFermenting($s) ? 1 : 0, 'status=' . var_export($s['status'], true) . ', end=' . var_export($s['fermentationEndDate'], true));
 			// temperature actuelle = device lie a la session (brew_session_id / fermentation_devices)
 			$temp = jeefatherParser::sessionCurrentTemperature($s, jeefather::getDevices());
-			if ($temp !== null) $this->checkAndUpdateCmd('temperature', $temp);
-			$this->checkAndUpdateCmd('online', 1);
+			if ($temp !== null) $this->updateCmd('temperature', $temp);
+			$this->updateCmd('online', 1);
 			$this->refreshWidget();
 			return;
 		}
-		$this->checkAndUpdateCmd('online', 0);
-		log::add('jeefather', 'debug', 'Session ' . $sessionId . ' non trouvee dans la liste cloud');
+		$ids = implode(',', array_map(function ($s) { return (string) $s['id']; }, $sessions));
+		$this->updateCmd('online', 0, 'session absente de la liste cloud (ids vus : ' . ($ids !== '' ? $ids : 'aucune') . ')');
+		log::add('jeefather', 'warning', $this->getName() . ' : session ' . $sessionId . ' non trouvee dans la liste cloud (ids vus : ' . ($ids !== '' ? $ids : 'aucune') . ')');
+	}
+
+	/** Equipement global : recalcule depuis les brew sessions cloud (bouton Rafraichir). */
+	private function pullGlobal(): void
+	{
+		self::syncGlobalEquipment(jeefather::getBrewSessions());
 	}
 
 	/* ---------------------------------------------------------------------
@@ -335,6 +544,7 @@ class jeefather extends eqLogic
 	private function cloudName(): ?string
 	{
 		$type = $this->getConfiguration('type', 'device');
+		if ($type === 'global') return null; // nom fixe, non synchronise depuis le cloud
 		if ($type === 'device') {
 			$deviceId = $this->getConfiguration('deviceId');
 			if (!$deviceId) return null;
@@ -344,6 +554,12 @@ class jeefather extends eqLogic
 		} else {
 			$sessionId = $this->getConfiguration('sessionId');
 			if (!$sessionId) return null;
+			if (self::$syncSessionsCache !== null) {
+				foreach (self::$syncSessionsCache as $s) {
+					if ((string) $s['id'] === (string) $sessionId) return $s['name'] . ' (#' . $s['id'] . ')';
+				}
+				return null;
+			}
 			foreach (jeefather::getBrewSessions() as $s) {
 				if ((string) $s['id'] === (string) $sessionId) return $s['name'] . ' (#' . $s['id'] . ')';
 			}
@@ -360,10 +576,14 @@ class jeefather extends eqLogic
 	{
 		$type = $this->getConfiguration('type', 'device');
 
-		// supprime les commandes orphelines si le type a change (device <-> session)
-		$keep = $type === 'device'
-			? ['temperature', 'gravity', 'battery', 'online', 'lastUpdate', 'linkedSession', 'firmware']
-			: ['temperature', 'status', 'sessionName', 'style', 'originalGravity', 'targetGravity', 'fermentationStep', 'stepCount', 'fermentationStartDate', 'fermentationEndDate', 'conditionDate', 'recipeImage', 'online', 'refresh'];
+		// supprime les commandes orphelines si le type a change (device <-> session <-> global)
+		if ($type === 'device') {
+			$keep = ['temperature', 'gravity', 'battery', 'online', 'lastUpdate', 'linkedSession', 'firmware'];
+		} elseif ($type === 'global') {
+			$keep = ['anyFermenting', 'fermentingCount', 'refresh'];
+		} else {
+			$keep = ['brewNumber', 'temperature', 'status', 'fermenting', 'sessionName', 'style', 'originalGravity', 'targetGravity', 'fermentationStep', 'stepCount', 'fermentationStartDate', 'fermentationEndDate', 'conditionDate', 'recipeImage', 'online', 'refresh'];
+		}
 		foreach ($this->getCmd() as $cmd) {
 			if (!in_array($cmd->getLogicalId(), $keep, true)) {
 				$cmd->remove();
@@ -371,20 +591,26 @@ class jeefather extends eqLogic
 		}
 
 		if ($type === 'device') {
-			$this->addCmd('temperature', 'Température', 'numeric', '°C', ['minValue' => -5, 'maxValue' => 60, 'historized' => true]);
-			$this->addCmd('gravity', 'Gravité (SG)', 'numeric', '', ['minValue' => 0.990, 'maxValue' => 1.120, 'historized' => true]);
+			$this->addCmd('temperature', 'Température', 'numeric', '°C', ['minValue' => -5, 'maxValue' => 60]);
+			$this->addCmd('gravity', 'Gravité (SG)', 'numeric', '', ['minValue' => 0.990, 'maxValue' => 1.120]);
 			$this->addCmd('battery', 'Batterie', 'numeric', '%', ['minValue' => 0, 'maxValue' => 100]);
 			$this->addCmd('online', 'En ligne', 'binary');
 			$this->addCmd('lastUpdate', 'Dernière mesure', 'string');
 			$this->addCmd('linkedSession', 'Session liée (id)', 'string');
 			$this->addCmd('firmware', 'Firmware', 'string');
+		} elseif ($type === 'global') {
+			$this->addCmd('anyFermenting', 'Fermentation en cours', 'binary');
+			$this->addCmd('fermentingCount', 'Nombre de fermentations en cours', 'numeric', '', ['minValue' => 0, 'maxValue' => 100]);
+			$this->addCmd('refresh', 'Rafraîchir', 'action', '', ['subtype' => 'other']);
 		} else {
-			$this->addCmd('temperature', 'Température actuelle', 'numeric', '°C', ['minValue' => -5, 'maxValue' => 60, 'historized' => true]);
+			$this->addCmd('brewNumber', 'Numéro de brassin', 'numeric', '');
+			$this->addCmd('temperature', 'Température actuelle', 'numeric', '°C', ['minValue' => -5, 'maxValue' => 60]);
 			$this->addCmd('status', 'Statut', 'string');
+			$this->addCmd('fermenting', 'Fermentation en cours', 'binary');
 			$this->addCmd('sessionName', 'Nom du brassin', 'string');
 			$this->addCmd('style', 'Style', 'string');
-			$this->addCmd('originalGravity', 'Densité initiale (OG)', 'numeric', '', ['minValue' => 0.990, 'maxValue' => 1.120, 'historized' => true]);
-			$this->addCmd('targetGravity', 'Densité finale (FG)', 'numeric', '', ['minValue' => 0.990, 'maxValue' => 1.120, 'historized' => true]);
+			$this->addCmd('originalGravity', 'Densité initiale (OG)', 'numeric', '', ['minValue' => 0.990, 'maxValue' => 1.120]);
+			$this->addCmd('targetGravity', 'Densité finale (FG)', 'numeric', '', ['minValue' => 0.990, 'maxValue' => 1.120]);
 			$this->addCmd('fermentationStep', 'Étapes de fermentation (JSON)', 'string');
 			$this->addCmd('stepCount', 'Nombre d’étapes', 'numeric', '');
 			$this->addCmd('fermentationStartDate', 'Début fermentation', 'string');
@@ -422,6 +648,10 @@ class jeefather extends eqLogic
 		if ($unite !== '') $cmd->setUnite($unite);
 		if (isset($opts['minValue'])) $cmd->setConfiguration('minValue', $opts['minValue']);
 		if (isset($opts['maxValue'])) $cmd->setConfiguration('maxValue', $opts['maxValue']);
+		// historisation automatique : chaque valeur historisee suit historizedCmds() (colonnes du panel)
+		if ($type !== 'action' && in_array($logicalId, jeefatherParser::historizedCmds($this->getConfiguration('type', 'device')), true)) {
+			$opts['historized'] = true;
+		}
 		if (!empty($opts['historized'])) $cmd->setIsHistorized(1);
 		$cmd->save();
 		return $cmd;

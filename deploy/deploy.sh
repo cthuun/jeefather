@@ -44,15 +44,22 @@ echo "==> Deploiement dans $PLUGIN_PATH/$PLUGIN_ID"
 run_remote "
 set -e
 cd '$PLUGIN_PATH'
-# backup HORS de plugins/ (un .old dans plugins/ serait re-scanne comme un plugin)
+# Deploiement ATOMIQUE : extraction dans un dossier de staging HORS de plugins/
+# (un .old/.new dans plugins/ serait re-scanne comme un plugin), puis swap par mv.
+# Necessaire : un tar -xzf direct apres le mv de l'ancien laisse plugins/jeefather
+# absent pendant plusieurs secondes -> le cron jeefather::pullCron plante avec
+# 'Classe ou fonction non trouvee' si le moteur de taches tombe dans cette fenetre.
 mkdir -p /var/www/html/.plugin-backups
-rm -rf "/var/www/html/.plugin-backups/${PLUGIN_ID}.old"
-[ -d '$PLUGIN_ID' ] && mv '$PLUGIN_ID' "/var/www/html/.plugin-backups/${PLUGIN_ID}.old"
-tar -xzf /tmp/jeefather.tgz -C '$PLUGIN_PATH'
-chown -R www-data:www-data '$PLUGIN_PATH/$PLUGIN_ID' 2>/dev/null || true
-chmod -R 755 '$PLUGIN_PATH/$PLUGIN_ID'
-echo '--- php -l ---'
-for f in '$PLUGIN_PATH/$PLUGIN_ID'/core/class/*.php '$PLUGIN_PATH/$PLUGIN_ID'/core/ajax/*.php '$PLUGIN_PATH/$PLUGIN_ID'/desktop/php/*.php '$PLUGIN_PATH/$PLUGIN_ID'/mobile/php/*.php '$PLUGIN_PATH/$PLUGIN_ID'/mobile/html/*.html; do php -l \"\$f\"; done
+rm -rf /var/www/html/.plugin-backups/${PLUGIN_ID}.new
+mkdir -p /var/www/html/.plugin-backups/${PLUGIN_ID}.new
+tar -xzf /tmp/jeefather.tgz -C /var/www/html/.plugin-backups/${PLUGIN_ID}.new
+chown -R www-data:www-data /var/www/html/.plugin-backups/${PLUGIN_ID}.new/$PLUGIN_ID 2>/dev/null || true
+chmod -R 755 /var/www/html/.plugin-backups/${PLUGIN_ID}.new/$PLUGIN_ID
+rm -rf /var/www/html/.plugin-backups/${PLUGIN_ID}.old
+[ -d '$PLUGIN_ID' ] && mv '$PLUGIN_ID' /var/www/html/.plugin-backups/${PLUGIN_ID}.old
+mv /var/www/html/.plugin-backups/${PLUGIN_ID}.new/$PLUGIN_ID '$PLUGIN_PATH/$PLUGIN_ID'
+rm -rf /var/www/html/.plugin-backups/${PLUGIN_ID}.new
+find '$PLUGIN_PATH/$PLUGIN_ID' \( -name "*.php" -o -name "*.html" \) -exec php -l {} \;
 # PAS de vidage du cache Jeedom : /tmp/jeedom/cache contient les valeurs courantes des
 # commandes (value/valueDate/collectDate) ; le vider rend tous les widgets vides.
 # (ligne /var/www/html/cache supprimée aussi : inutile et risquée)

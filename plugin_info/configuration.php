@@ -37,6 +37,40 @@ if (!isConnect('admin')) {
 			{{L'API cloud de Grainfather (community.grainfather.com/api) n'est pas officiellement documentée : en cas de changement côté Grainfather, mettez le plugin à jour.}}
 		</div>
 	</fieldset>
+	<fieldset>
+		<legend><i class="fas fa-beer"></i> {{Panel « Brassins »}}</legend>
+		<div class="form-group">
+			<label class="col-sm-3 control-label">{{États de brassin masqués dans le panel}}</label>
+			<sup><i class="fas fa-question-circle tooltips" title="{{Les brassins dont l'état est coché ici n'apparaissent plus dans le panel (desktop et mobile). Par défaut, aucun état n'est masqué.}}"></i></sup>
+			<div class="col-sm-6">
+				<?php
+				$panelStatusLabels = [
+					'planning' => 'Planifié',
+					'brewing' => 'Brassage',
+					'fermenting' => 'Fermentation',
+					'conditioning' => 'Conditionnement',
+					'serving' => 'Service',
+					'completed' => 'Terminé',
+				];
+				foreach ($panelStatusLabels as $st => $label): ?>
+					<label class="checkbox-inline">
+						<input type="checkbox" class="configKey" data-l1key="jeefather::panelHide_<?php echo $st; ?>" />
+						<?php echo $label; ?>
+					</label>
+				<?php endforeach; ?>
+			</div>
+		</div>
+		<div class="form-group">
+			<label class="col-sm-3 control-label">{{Équipements des brassins}}</label>
+			<sup><i class="fas fa-question-circle tooltips" title="{{Par défaut, un équipement est créé automatiquement pour chaque brew session du cloud : ses commandes historisées enregistrent chaque valeur du panel (courbes dans Analyse → Historique). Cochez pour désactiver cette création automatique.}}"></i></sup>
+			<div class="col-sm-6">
+				<label class="checkbox-inline">
+					<input type="checkbox" class="configKey" data-l1key="jeefather::noAutoCreateSessions" />
+					{{Ne pas créer automatiquement un équipement par brew session}}
+				</label>
+			</div>
+		</div>
+	</fieldset>
 </form>
 <script>
 	$('#bt_testLoginGrainfather').on('click', function () {

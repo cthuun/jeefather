@@ -98,6 +98,7 @@ $eqLogics = eqLogic::byType($plugin->getId());
 									<select class="eqLogicAttr form-control" data-l1key="configuration" data-l2key="type" id="sel_type">
 										<option value="device">{{Device de fermentation (température / gravité)}}</option>
 										<option value="session">{{Brew session (statut, étapes)}}</option>
+										<option value="global" disabled>{{Global — Fermentations en cours (créé automatiquement)}}</option>
 									</select>
 								</div>
 							</div>

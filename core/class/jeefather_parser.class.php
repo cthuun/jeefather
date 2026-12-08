@@ -99,6 +99,7 @@ class jeefatherParser
 		$batt = self::firstKey($d, ['battery', 'battery_level', 'batteryLevel']);
 		$upd  = self::firstKey($d, ['data_updated_at', 'last_heard', 'updated_at', 'last_update', 'lastUpdate', 'timestamp']);
 		$heard = $d['last_heard'] ?? null;
+		$linked = (bool) ($d['is_controller_linked'] ?? false);
 		return [
 			'id' => $id !== null ? (string) $id : null,
 			'name' => (string) (self::firstKey($d, ['name', 'device_name', 'label']) ?? $id),
@@ -106,8 +107,11 @@ class jeefatherParser
 			'gravity' => ($grav !== null && $grav !== '') ? round((float) $grav, 4) : null,
 			'battery' => $batt !== null ? (int) $batt : null,
 			'lastUpdate' => $upd !== null ? (string) $upd : null,
-			// en ligne si le device a ete entendu recemment ou lie a un controleur
-			'online' => ($heard !== null && $heard !== '') ? true : (bool) ($d['is_controller_linked'] ?? false),
+			// champs bruts gardes pour le debug du calcul de 'online'
+			'lastHeard' => ($heard !== null && $heard !== '') ? (string) $heard : null,
+			'controllerLinked' => $linked,
+			// en ligne si le device a ete entendu ou lie a un controleur
+			'online' => ($heard !== null && $heard !== '') ? true : $linked,
 			'sessionId' => isset($d['brew_session_id']) && $d['brew_session_id'] !== null ? (string) $d['brew_session_id'] : null,
 			'firmware' => isset($d['firmware_ver']) && $d['firmware_ver'] !== null ? (string) $d['firmware_ver'] : null,
 		];
@@ -216,13 +220,16 @@ class jeefatherParser
 		}
 
 		$steps = isset($s['fermentation_steps']) && is_array($s['fermentation_steps']) ? $s['fermentation_steps'] : null;
+		$status = self::statusToText(self::firstKey($s, ['status', 'state']));
 
 		return [
 			'id' => $id !== null ? (string) $id : null,
 			'createdAt' => self::firstKey($s, ['created_at', 'createdAt', 'created']),
 			'name' => (string) $name,
 			'style' => $style !== null ? (string) $style : '',
-			'status' => self::statusToText(self::firstKey($s, ['status', 'state'])),
+			'status' => $status,
+			// binaire : la fermentation est en cours tant que le statut est 'fermenting' (code 20)
+			'isFermenting' => $status === 'fermenting',
 			'originalGravity' => ($og = self::firstKey($s, ['original_gravity', 'originalGravity', 'og'])) !== null ? round((float) $og, 4) : null,
 			'targetGravity' => ($fg = self::firstKey($s, ['final_gravity', 'target_gravity', 'targetGravity', 'fg'])) !== null ? round((float) $fg, 4) : null,
 			'fermentationStep' => $steps !== null ? json_encode($steps, JSON_UNESCAPED_UNICODE) : null,
@@ -233,6 +240,101 @@ class jeefatherParser
 			'recipeImage' => self::firstKey($recipe, ['image', 'image_url', 'imageUrl']),
 			'isActive' => (bool) ($s['is_active'] ?? false),
 			'devices' => self::sessionDeviceIds($s),
+		];
+	}
+
+	/* ---------------------------------------------------------------------
+	 * Visibilite des etats de brassin dans le panel (option du plugin)
+	 * ------------------------------------------------------------------- */
+
+	/** Etats de brassin connus, affichables/masquables dans le panel (ordre d'affichage). */
+	const PANEL_STATUSES = ['planning', 'brewing', 'fermenting', 'conditioning', 'serving', 'completed'];
+
+	/**
+	 * Statuts visibles dans le panel a partir de la liste des statuts MASQUES
+	 * ($hidden = statuts dont la config jeefather::panelHide_<statut> vaut '1').
+	 */
+	public static function visiblePanelStatuses(array $hidden): array
+	{
+		$out = [];
+		foreach (self::PANEL_STATUSES as $st) {
+			if (!in_array($st, $hidden, true)) $out[] = $st;
+		}
+		return $out;
+	}
+
+	/**
+	 * Filtre des sessions (normalisees, champ 'status') selon les statuts visibles.
+	 * Un statut inconnu (ex. status_99) n'est jamais masque : il reste visible.
+	 */
+	public static function filterSessionsByVisibleStatus(array $sessions, array $visibleStatuses): array
+	{
+		return array_values(array_filter($sessions, function ($s) use ($visibleStatuses) {
+			$st = (string) ($s['status'] ?? '');
+			if (!in_array($st, self::PANEL_STATUSES, true)) return true;
+			return in_array($st, $visibleStatuses, true);
+		}));
+	}
+
+	/* ---------------------------------------------------------------------
+	 * Indicateur global : au moins une fermentation en cours ?
+	 * ------------------------------------------------------------------- */
+
+	/**
+	 * Vrai si la session est en fermentation : statut 'fermenting' ET la fin estimee
+	 * (fermentationEndDate) n'est pas encore passee. Sans fin estimee (ou illisible),
+	 * on se fie au statut cloud. $now injectable pour les tests.
+	 */
+	public static function sessionIsFermenting(array $s, ?int $now = null): bool
+	{
+		if ((string) ($s['status'] ?? '') !== 'fermenting' && empty($s['isFermenting'])) return false;
+		$end = $s['fermentationEndDate'] ?? null;
+		if ($end === null || $end === '') return true;
+		$str = (string) $end;
+		// computeEndDate produit de l'UTC sans offset : on le force en UTC pour strtotime
+		if (!preg_match('/(Z|[+-]\d{2}:?\d{2})$/', $str)) $str .= ' UTC';
+		$ts = strtotime($str);
+		if ($ts === false) return true; // date illisible -> on se fie au statut
+		return ($now ?? time()) < $ts;
+	}
+
+	/** Nombre de brew sessions actuellement en fermentation (statut fermenting + fin estimee non atteinte). */
+	public static function countFermenting(array $sessions, ?int $now = null): int
+	{
+		$n = 0;
+		foreach ($sessions as $s) {
+			if (self::sessionIsFermenting($s, $now)) $n++;
+		}
+		return $n;
+	}
+
+	/** Vrai si au moins une brew session est en fermentation. */
+	public static function anyFermenting(array $sessions, ?int $now = null): bool
+	{
+		return self::countFermenting($sessions, $now) > 0;
+	}
+
+	/* ---------------------------------------------------------------------
+	 * Historisation : chaque valeur du panel a une commande historisee
+	 * ------------------------------------------------------------------- */
+
+	/**
+	 * logicalIds des commandes historisees par type d'equipement.
+	 * Type 'session' : chaque colonne du panel « Brassins » (#, brassin, statut,
+	 * température, OG, FG, étapes, début, fin estimée, conditionnement) est
+	 * historisee => courbes dans Analyse -> Historique.
+	 */
+	public static function historizedCmds(string $eqType): array
+	{
+		if ($eqType === 'device') {
+			return ['temperature', 'gravity', 'battery', 'online'];
+		}
+		if ($eqType === 'global') {
+			return ['anyFermenting', 'fermentingCount'];
+		}
+		return [
+			'brewNumber', 'sessionName', 'status', 'fermenting', 'temperature', 'originalGravity',
+			'targetGravity', 'stepCount', 'fermentationStartDate', 'fermentationEndDate', 'conditionDate',
 		];
 	}
 }

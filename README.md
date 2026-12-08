@@ -36,6 +36,12 @@ core/i18n/fr_FR.json                  traductions
 docs/fr_FR/index.md                   documentation utilisateur
 ```
 
+## Développement : tests et déploiement sur la box
+
+À chaque évolution : `./deploy/deploy_and_validate.sh` enchaîne **tests unitaires →
+déploiement → validation sur la box** (rollback auto si la validation échoue).
+Détail des tests et commandes séparées : voir `tests/README.md` et `deploy/README.md`.
+
 ## Installation
 
 - Depuis le **Market Jeedom** (recommandé), ou
