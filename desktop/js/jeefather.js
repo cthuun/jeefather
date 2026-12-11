@@ -83,3 +83,24 @@ function refreshSessions(selected) {
 
 $('#bt_refreshDevices').on('click', function () { refreshDevices($('#sel_device').val()); });
 $('#bt_refreshSessions').on('click', function () { refreshSessions($('#sel_session').val()); });
+
+/* Synchro manuelle depuis la section Gestion (bouton Synchroniser). */
+$('#bt_syncNow').on('click', function () {
+	var $btn = $(this);
+	$btn.css('pointer-events', 'none').find('i').addClass('fa-spin');
+	$('#span_syncGestionResult').html('<span class="label label-info">{{En cours...}}</span>');
+	$.post({
+		url: 'plugins/jeefather/core/ajax/jeefather.ajax.php',
+		data: { action: 'syncNow' },
+		timeout: 120000,
+		success: function () {
+			$('#span_syncGestionResult').html('<span class="label label-success">{{Synchro lancée}}</span>');
+		},
+		error: function () {
+			$('#span_syncGestionResult').html('<span class="label label-danger">{{Échec — voir Analyse → Logs → jeefather}}</span>');
+		},
+		complete: function () {
+			$btn.css('pointer-events', '').find('i').removeClass('fa-spin');
+		}
+	});
+});

@@ -10,12 +10,12 @@ $eqLogics = eqLogic::byType($plugin->getId());
 <div class="row row-overflow">
 	<!-- Page d'accueil du plugin -->
 	<div class="col-xs-12 eqLogicThumbnailDisplay">
-		<legend><i class="fas fa-cog"></i> {{Gestion}}</legend>
+		<legend><i class="fas fa-cog"></i> {{Gestion}} <span id="span_syncGestionResult"></span></legend>
 		<div class="eqLogicThumbnailContainer">
-			<div class="cursor eqLogicAction logoPrimary" data-action="add">
-				<i class="fas fa-plus-circle"></i>
+			<div class="cursor logoPrimary" id="bt_syncNow" title="{{Force un pull immédiat du cloud Grainfather (ignore l'intervalle configuré)}}">
+				<i class="fas fa-sync"></i>
 				<br>
-				<span>{{Ajouter}}</span>
+				<span>{{Synchroniser}}</span>
 			</div>
 			<div class="cursor eqLogicAction logoSecondary" data-action="gotoPluginConf">
 				<i class="fas fa-wrench"></i>

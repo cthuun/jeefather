@@ -52,32 +52,49 @@ class jeefather extends eqLogic
 			return ['error' => 'Authentification impossible (pas de token)'];
 		}
 
-		$ch = curl_init();
 		$headers = [
 			'Authorization: Bearer ' . $token,
 			'Accept: application/json',
 			'Content-Type: application/json',
 		];
-		curl_setopt_array($ch, [
-			CURLOPT_URL => self::apiBase() . $path,
-			CURLOPT_RETURNTRANSFER => true,
-			CURLOPT_TIMEOUT => 20,
-			CURLOPT_CONNECTTIMEOUT => 10,
-			CURLOPT_CUSTOMREQUEST => strtoupper($method),
-			CURLOPT_HTTPHEADER => $headers,
-		]);
-		if ($body !== null) {
-			curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode($body));
-		}
-		$response = curl_exec($ch);
-		$httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-		$curlErr = curl_error($ch);
-		curl_close($ch);
+		// Retry sur erreur de transport (timeout, DNS) : le cloud Grainfather
+		// a des episodes de latence recurrents. 3 tentatives, backoff 2s puis 5s.
+		$maxAttempts = 3;
+		$response = false;
+		$httpCode = 0;
+		$curlErr = '';
+		for ($attempt = 1; $attempt <= $maxAttempts; $attempt++) {
+			$ch = curl_init();
+			curl_setopt_array($ch, [
+				CURLOPT_URL => self::apiBase() . $path,
+				CURLOPT_RETURNTRANSFER => true,
+				CURLOPT_TIMEOUT => 20,
+				CURLOPT_CONNECTTIMEOUT => 10,
+				CURLOPT_CUSTOMREQUEST => strtoupper($method),
+				CURLOPT_HTTPHEADER => $headers,
+			]);
+			if ($body !== null) {
+				curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode($body));
+			}
+			$response = curl_exec($ch);
+			$httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+			$curlErr = curl_error($ch);
+			curl_close($ch);
 
-		log::add('jeefather', 'debug', 'API ' . strtoupper($method) . ' ' . $path . ' -> HTTP ' . $httpCode . ($curlErr !== '' ? ' (' . $curlErr . ')' : ''));
+			log::add('jeefather', 'debug', 'API ' . strtoupper($method) . ' ' . $path . ' (tentative ' . $attempt . '/' . $maxAttempts . ') -> HTTP ' . $httpCode . ($curlErr !== '' ? ' (' . $curlErr . ')' : ''));
+
+			if ($response !== false) {
+				break;
+			}
+			if ($attempt < $maxAttempts) {
+				$wait = $attempt === 1 ? 2 : 5;
+				log::add('jeefather', 'debug', 'Nouvelle tentative sur ' . $path . ' dans ' . $wait . 's');
+				sleep($wait);
+			}
+		}
 
 		if ($response === false) {
-			log::add('jeefather', 'error', 'Erreur curl sur ' . $path . ' : ' . $curlErr);
+			log::add('jeefather', 'error', 'Erreur curl sur ' . $path . ' apres ' . $maxAttempts . ' tentatives : ' . $curlErr);
 			return ['error' => $curlErr, 'http' => 0];
 		}
 
@@ -262,6 +279,15 @@ class jeefather extends eqLogic
 		config::save('jeefather::lastPull', time(), 'jeefather');
 		self::pullAll();
 		log::add('jeefather', 'info', 'pullCron termine');
+	}
+
+	/** Synchro manuelle (bouton "Lancer la synchro" dans la configuration du plugin) : ignore l'intervalle du cron. */
+	public static function pullNow(): void
+	{
+		log::add('jeefather', 'info', 'Synchro manuelle lancee depuis la configuration du plugin');
+		config::save('jeefather::lastPull', time(), 'jeefather');
+		self::pullAll();
+		log::add('jeefather', 'info', 'Synchro manuelle terminee');
 	}
 
 	/** Cree ou met a jour le cron jeefather::pullCron avec un schedule aligne sur l'intervalle (minutes). */

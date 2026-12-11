@@ -90,4 +90,5 @@ if (!isConnect('admin')) {
 			}
 		});
 	});
+
 </script>

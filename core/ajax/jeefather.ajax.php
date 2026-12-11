@@ -37,4 +37,9 @@ if (init('action') === 'testLogin') {
 	]);
 }
 
+if (init('action') === 'syncNow') {
+	jeefather::pullNow();
+	ajax::success(['ok' => true]);
+}
+
 throw new Exception('Aucune methode correspondante à : ' . init('action'));
